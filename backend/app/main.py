@@ -275,14 +275,20 @@ def health(db: Session = Depends(scoped_db)):
     try:
         articles = db.scalar(select(func.count()).select_from(Article))
         feeds = db.scalar(select(func.count()).select_from(Feed))
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         logger.exception("[health] database check failed")
+        message = str(exc)
+        import re as _re
+        message = _re.sub(r"://[^/@\s]+@", "://***@", message)
+        message = _re.sub(r"password=\S+", "password=***", message)
+        message = _re.sub(r"postgres(?:ql)?://\S+", "postgresql://***", message)
         return JSONResponse(status_code=503, content={
             "status": "unhealthy",
             "version": config.VERSION,
             "env": config.APP_ENV,
             "database": "sqlite" if IS_SQLITE else "postgresql",
             "detail": "Database is unavailable",
+            "db_error": message[-500:],
         })
     return {
         "status": "healthy",
