@@ -4,9 +4,9 @@
     "backend": {
       "root": "backend",
       "framework": "fastapi",
-      "entrypoint": "index.py",
+      "entrypoint": "index:app",
       "functions": {
-        "**/*.py": { "maxDuration": 60 }
+        "index.py": { "maxDuration": 60 }
       }
     },
     "frontend": {
