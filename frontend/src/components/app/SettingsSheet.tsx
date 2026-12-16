@@ -126,6 +126,11 @@ export function SettingsSheet({ open, onOpenChange }: { open: boolean; onOpenCha
                 <Button variant={confirmReset ? 'destructive' : 'outline'} onClick={() => void resetWorkspace()} onBlur={() => setConfirmReset(false)}>
                   <Trash2 data-icon="inline-start" /> {confirmReset ? 'Click again to confirm' : 'Reset workspace'}
                 </Button>
+                {!isAccount && (
+                  <Button variant="outline" onClick={() => { onOpenChange(false); leaveDashboard() }}>
+                    Sign in or create account
+                  </Button>
+                )}
                 {isAccount && (
                   <>
                     <Button variant="outline" onClick={() => void signOut()}>Sign out</Button>

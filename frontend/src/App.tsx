@@ -45,7 +45,7 @@ function DemoBanner() {
         <p className="text-muted-foreground">
           You’re on the demo tour. Feeds, watchlist, copying the brief and CSV export unlock in your own workspace.
         </p>
-        <Button size="sm" variant="link" className="h-auto p-0" onClick={() => navigateAbsolute('/workspace')}>
+        <Button size="sm" variant="link" className="h-auto p-0" onClick={() => navigateAbsolute('/welcome')}>
           Open a workspace
         </Button>
       </div>

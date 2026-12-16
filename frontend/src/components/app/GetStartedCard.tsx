@@ -66,7 +66,7 @@ export function GetStartedCard() {
           })}
         </ul>
         {prefix === 'demo' && (
-          <Button size="sm" onClick={() => navigateAbsolute('/workspace')}>Open a workspace</Button>
+          <Button size="sm" onClick={() => navigateAbsolute('/welcome')}>Open a workspace</Button>
         )}
       </CardContent>
     </Card>

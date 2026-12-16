@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useDashboard } from '@/hooks/useDashboard'
 import { useMode } from '@/hooks/useMode'
+import { useSettings } from '@/hooks/useSettings'
 import { getAuthStatus } from '@/lib/api'
 import { FEATURES, type PrefixMode } from '@/lib/mode'
 import { NAV_EVENTS, navigateAbsolute } from '@/lib/nav'
@@ -18,8 +19,8 @@ interface Slide {
   points?: string[]
 }
 
-/** The welcome pages for a mode; the workspace's first page needs to know how long data is kept. */
-function slidesFor(mode: PrefixMode, ttlDays: number): Slide[] {
+/** The welcome pages for a mode; the workspace pages depend on whether an account owns it and how long guest data is kept. */
+function slidesFor(mode: PrefixMode, ttlDays: number, isAccount: boolean): Slide[] {
   if (mode === 'demo') {
     return [
       {
@@ -38,7 +39,7 @@ function slidesFor(mode: PrefixMode, ttlDays: number): Slide[] {
       },
       {
         title: 'What a workspace adds',
-        body: 'These are visible in the demo but locked. They unlock in your own workspace, which is free and needs no sign-up:',
+        body: 'These are visible in the demo but locked. They unlock in your own workspace. Sign in, create a free account, or open a guest workspace to unlock them:',
         points: Object.values(FEATURES).map((f) => f.title),
       },
     ]
@@ -46,7 +47,9 @@ function slidesFor(mode: PrefixMode, ttlDays: number): Slide[] {
   return [
     {
       title: 'Your private workspace',
-      body: `This workspace is yours alone: your own feeds, watch terms and articles, kept apart from everyone else. It is deleted automatically after ${ttlDays} days.`,
+      body: isAccount
+        ? 'This workspace is yours alone: your own feeds, watch terms and articles, kept apart from everyone else. It stays with your account while you are signed in.'
+        : `This workspace is yours alone: your own feeds, watch terms and articles, kept apart from everyone else. It is a guest workspace, deleted automatically after ${ttlDays} days.`,
     },
     {
       title: 'Set it up in three steps',
@@ -55,7 +58,9 @@ function slidesFor(mode: PrefixMode, ttlDays: number): Slide[] {
     },
     {
       title: 'Good to know',
-      body: 'Your workspace is saved in this browser. Leaving keeps it for next time; clearing the browser’s site data loses it.',
+      body: isAccount
+        ? 'Your workspace belongs to your account. Sign in again from any browser to get it back.'
+        : 'Your workspace is saved in this browser. Leaving keeps it for next time; clearing the browser’s site data loses it. Sign in or create a free account to keep it for good.',
       points: ['Copy or download the daily brief', 'Export your articles as CSV', 'Save articles to read later'],
     },
   ]
@@ -63,6 +68,7 @@ function slidesFor(mode: PrefixMode, ttlDays: number): Slide[] {
 
 /** The welcome dialog itself: a few pages with Back, Next and a final "Get started". */
 function WelcomeDialog({ mode, open, onClose }: { mode: PrefixMode; open: boolean; onClose: () => void }) {
+  const { account } = useSettings()
   const [page, setPage] = useState(0)
   const [ttlDays, setTtlDays] = useState(7)
 
@@ -71,7 +77,7 @@ function WelcomeDialog({ mode, open, onClose }: { mode: PrefixMode; open: boolea
     if (open) void getAuthStatus().then((s) => setTtlDays(s.workspace_ttl_days ?? 7))
   }, [open])
 
-  const slides = slidesFor(mode, ttlDays)
+  const slides = slidesFor(mode, ttlDays, !!account)
   const slide = slides[Math.min(page, slides.length - 1)]
   const last = page >= slides.length - 1
 
@@ -113,7 +119,7 @@ function WelcomeDialog({ mode, open, onClose }: { mode: PrefixMode; open: boolea
           </Button>
           {last && mode === 'demo' ? (
             <div className="flex flex-col gap-2 sm:flex-row">
-              <Button variant="outline" onClick={() => { close(); navigateAbsolute('/workspace') }}>Open a workspace</Button>
+              <Button variant="outline" onClick={() => { close(); navigateAbsolute('/welcome') }}>Open a workspace</Button>
               <Button onClick={finish}>Start exploring</Button>
             </div>
           ) : (

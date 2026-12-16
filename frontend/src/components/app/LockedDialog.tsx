@@ -26,11 +26,11 @@ export function LockedDialog({ feature, onClose }: { feature: Feature | null; on
           <DialogDescription>{info?.pitch}</DialogDescription>
         </DialogHeader>
         <p className="text-sm text-muted-foreground">
-          A workspace is free, needs no sign-up and is private to you. The demo stays exactly as it is.
+          Sign in or create a free account to open your own workspace. The demo stays exactly as it is.
         </p>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Keep exploring the demo</Button>
-          <Button onClick={() => { onClose(); navigateAbsolute('/workspace') }}>Open a workspace</Button>
+          <Button onClick={() => { onClose(); navigateAbsolute('/welcome') }}>Open a workspace</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -6,7 +6,7 @@
 
 ## A quick tour
 
-**1. Landing page.** Open a private workspace, or take the demo tour. No sign-up.
+**1. Landing page.** Sign in or create a free account for a permanent private workspace, continue as a guest, or take the demo tour.
 
 ![Landing page with the workspace and demo tour buttons](docs/screenshots/landing.png)
 
@@ -92,7 +92,7 @@ The app uses [React Router](https://reactrouter.com) (library mode) with real UR
 | Path | What it is |
 |------|------------|
 | `/` | The dashboard for browsing read-only or as the owner. First-time visitors are sent to `/welcome`. |
-| `/welcome` | Landing page with "Open my workspace" and "Take the demo tour". |
+| `/welcome` | Landing page: sign in or create an account, continue as a guest, or take the demo tour. |
 | `/demo`, `/demo/article/:id`, `/demo/story/:id` | The demo tour: starts a short-lived demo session, then shows the app with a few features locked. |
 | `/workspace`, `/workspace/article/:id`, `/workspace/story/:id` | Your private workspace: starts or resumes your workspace session. Redirects to `/welcome` when workspaces are off. |
 | `/article/:id`, `/story/:id` | Unprefixed pages; a demo or workspace visitor is redirected under their prefix. |
