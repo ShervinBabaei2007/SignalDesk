@@ -4,10 +4,13 @@ Uses SQLite by default (zero-config, perfect for demos) and can be pointed
 at PostgreSQL via the DATABASE_URL environment variable for production.
 """
 
+import ipaddress
 import os
+import socket
 from pathlib import Path
 
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 BASE_DIR = Path(__file__).resolve().parent.parent  # backend/
@@ -22,7 +25,34 @@ def _normalize_url(url: str) -> str:
     return url
 
 
-DATABASE_URL = _normalize_url(os.getenv("DATABASE_URL", "").strip()) or f"sqlite:///{BASE_DIR / 'signaldesk.db'}"
+def _prefer_ipv4(url: str) -> str:
+    """Add an IPv4 hostaddr for Postgres hosts when available.
+
+    Some serverless hosts do not route IPv6, while Neon DNS returns both IPv6 and IPv4.
+    Keeping the original host preserves TLS SNI/certificate verification.
+    """
+    if not url.startswith("postgres"):
+        return url
+    try:
+        parsed = make_url(url)
+        host = parsed.host
+        if not host or parsed.query.get("hostaddr"):
+            return url
+        try:
+            ipaddress.ip_address(host)
+            return url  # already a literal IP address
+        except ValueError:
+            pass
+        infos = socket.getaddrinfo(host, parsed.port or 5432, socket.AF_INET, socket.SOCK_STREAM)
+        if not infos:
+            return url
+        ipv4 = infos[0][4][0]
+        return parsed.update_query_dict({"hostaddr": ipv4}).render_as_string(hide_password=False)
+    except Exception:  # noqa: BLE001 - fall back to normal hostname resolution
+        return url
+
+
+DATABASE_URL = _prefer_ipv4(_normalize_url(os.getenv("DATABASE_URL", "").strip())) or f"sqlite:///{BASE_DIR / 'signaldesk.db'}"
 IS_SQLITE = DATABASE_URL.startswith("sqlite")
 # SQLite connections are shared across FastAPI's worker threads, so its same-thread check is disabled.
 if IS_SQLITE:
