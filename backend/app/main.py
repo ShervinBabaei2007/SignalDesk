@@ -118,7 +118,10 @@ async def lifespan(app: FastAPI):
             logger.warning("[boot] API_TOKEN is not set; owner-only actions are not protected")
         if not config.CRON_SECRET:
             logger.warning("[boot] CRON_SECRET is not set; the scheduled ingest endpoint is disabled")
-    init_database()
+    try:
+        init_database()
+    except Exception:  # noqa: BLE001 - keep the app up so /api/health can report 503 instead of crashing
+        logger.exception("[boot] database initialization failed; the app will report unhealthy until the database returns")
     scheduler_task = None
     if INGEST_INTERVAL_MINUTES > 0 and not config.SCHEDULER_DISABLED:
         scheduler_task = asyncio.create_task(_scheduled_ingestion())
