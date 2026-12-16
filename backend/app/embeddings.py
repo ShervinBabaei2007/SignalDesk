@@ -119,13 +119,22 @@ def embed_pending(db: Session, limit: int = PER_WAVE) -> int:
 
 
 def vectors_for(rows: list[tuple]) -> dict[int, np.ndarray]:
-    """{article id: unit vector} from (id, embedding, model) rows, keeping only the current model's vectors."""
+    """{article id: unit vector} from (id, embedding, model) rows, keeping only the current model's vectors.
+
+    Vectors of different lengths are skipped so a dimension change can never crash clustering.
+    """
     out: dict[int, np.ndarray] = {}
+    dimension: int | None = None
     # Decode only vectors made by the current model; others are incompatible.
     for article_id, blob, model in rows:
         if blob and model == config.EMBEDDING_MODEL:
             try:
-                out[article_id] = decode(blob)
+                vec = decode(blob)
             except Exception:  # noqa: BLE001
                 continue  # a corrupt vector just means that article clusters lexically
+            if dimension is None:
+                dimension = len(vec)
+            if len(vec) != dimension:
+                continue  # mixed dimensions cannot be multiplied together
+            out[article_id] = vec
     return out

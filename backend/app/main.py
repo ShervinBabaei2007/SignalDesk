@@ -17,25 +17,26 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from . import (config, demo, events, netguard, notifications, observability, pipeline, reliability, reporting,
+from . import (accounts, config, demo, events, netguard, notifications, observability, pipeline, reliability, reporting,
                story_index, watches, workspace)
 from . import stories as story_logic
-from .database import SessionLocal, ensure_columns, engine, get_db
+from .database import DATABASE_URL, IS_SQLITE, SessionLocal, ensure_columns, engine, get_db
 from .enrichment import enrich_article
 from .ingestion import add_missing_default_feeds
-from .models import NO_WORKSPACE, Article, Base, Feed
+from .models import NO_WORKSPACE, Article, Base, Feed, User
 from .quality import backfill_info_scores
-from .schemas import (ArticleDetail, ArticlePage, Digest, FeedCreate, FeedIngestResult, FeedOut,
-                      IngestResult, SourceList, Stats, StoryDetail, StoryPage, StoryTimeline, TrendingStory, WatchAlertOut,
-                      WatchIn, WatchOut, WatchPatch)
+from .schemas import (AccountLogin, AccountRegister, ArticleDetail, ArticlePage, Digest, FeedCreate, FeedIngestResult,
+                      FeedOut, IngestResult, SourceList, Stats, StoryDetail, StoryPage, StoryTimeline, TrendingStory,
+                      WatchAlertOut, WatchIn, WatchOut, WatchPatch)
 from .seed_data import backfill_keywords, repair_seed_dates, seed_if_empty
 
 logger = logging.getLogger("signaldesk")
@@ -110,6 +111,13 @@ async def lifespan(app: FastAPI):
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     logger.info("[boot] SignalDesk v%s (%s)", config.VERSION, config.APP_ENV)
+    if config.APP_ENV == "production":
+        if IS_SQLITE:
+            logger.warning("[boot] DATABASE_URL is SQLite in production; use PostgreSQL so data persists")
+        if not config.API_TOKEN:
+            logger.warning("[boot] API_TOKEN is not set; owner-only actions are not protected")
+        if not config.CRON_SECRET:
+            logger.warning("[boot] CRON_SECRET is not set; the scheduled ingest endpoint is disabled")
     init_database()
     scheduler_task = None
     if INGEST_INTERVAL_MINUTES > 0 and not config.SCHEDULER_DISABLED:
@@ -140,7 +148,7 @@ app.add_middleware(
     allow_origins=config.CORS_ORIGINS,
     allow_origin_regex=".*" if _allow_all else None,
     allow_credentials=not _allow_all,
-    allow_methods=["GET", "POST", "DELETE"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["*"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1000)
@@ -165,29 +173,43 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 
 def _supplied_token(request: Request) -> str:
-    """The token a request sent in X-API-Key or as a Bearer token, or an empty string."""
+    """The token a request sent in X-API-Key, as a Bearer token or in the session cookie."""
     supplied = request.headers.get("x-api-key", "")
     if not supplied:
         auth = request.headers.get("authorization", "")
         if auth.lower().startswith("bearer "):
             supplied = auth[len("bearer "):].strip()
+    if not supplied:
+        supplied = request.cookies.get(accounts.SESSION_COOKIE, "")
     return supplied
+
+
+def _workspace_of(token: str) -> str:
+    """The private workspace id a workspace or account token carries, or the shared base workspace."""
+    return workspace.verify(token) or accounts.verify(token) or NO_WORKSPACE
 
 
 def request_workspace(request: Request) -> str:
     """The workspace a request belongs to: its signed token's id, else the shared base data."""
-    return workspace.verify(_supplied_token(request)) or NO_WORKSPACE
+    return _workspace_of(_supplied_token(request))
 
 
 def scoped_db(request: Request):
     """A database session that only sees the shared base data plus the caller's own workspace."""
     db = SessionLocal()
     token = _supplied_token(request)
-    db.info["workspace"] = workspace.verify(token) or NO_WORKSPACE
+    db.info["workspace"] = _workspace_of(token)
     owner = bool(config.API_TOKEN and token and hmac.compare_digest(token, config.API_TOKEN))
     # Built-in sample articles (placeholder content, no page, no image) belong to the demo tour and plain
-    # browsing only. A visitor's workspace and the owner's real session show real articles.
-    db.info["hide_seeds"] = bool(db.info["workspace"]) or owner
+    # browsing only. A visitor's workspace and the owner's real session show real articles. If the database
+    # has no real articles yet (first boot offline), keep the samples visible so the feed is never empty.
+    hide_seeds = bool(db.info["workspace"]) or owner
+    if hide_seeds:
+        real_articles = db.scalar(
+            select(func.count()).select_from(Article).where(Article.is_seed.is_(False))
+        ) or 0
+        hide_seeds = real_articles > 0
+    db.info["hide_seeds"] = hide_seeds
     try:
         yield db
     finally:
@@ -195,9 +217,9 @@ def scoped_db(request: Request):
 
 
 def require_ingest_access(request: Request) -> None:
-    """Let a workspace, a valid demo token (when demo mode is on) or the real API token run an ingest."""
+    """Let a workspace, an account, a demo token (when demo mode is on) or the real API token run an ingest."""
     token = _supplied_token(request)
-    if workspace.verify(token):
+    if workspace.verify(token) or accounts.verify(token):
         return
     if config.API_TOKEN and config.DEMO_MODE and demo.is_valid(token, config.API_TOKEN):
         return
@@ -205,8 +227,9 @@ def require_ingest_access(request: Request) -> None:
 
 
 def require_writer(request: Request) -> None:
-    """Let a visitor's own workspace, or the owner's API token, change data (the owner's token is open when unset)."""
-    if workspace.verify(_supplied_token(request)):
+    """Let a visitor or account change its own data, or the owner with the API token (open when unset)."""
+    token = _supplied_token(request)
+    if workspace.verify(token) or accounts.verify(token):
         return
     require_api_token(request)
 
@@ -245,27 +268,133 @@ if (DIST_DIR / "assets").is_dir():
 
 @app.get("/api/health", tags=["System"])
 def health(db: Session = Depends(scoped_db)):
-    """Liveness probe reporting status, version, environment and uptime."""
+    """Health probe: checks the database too, so uptime monitors get 503 when the backend cannot work."""
+    try:
+        articles = db.scalar(select(func.count()).select_from(Article))
+        feeds = db.scalar(select(func.count()).select_from(Feed))
+    except SQLAlchemyError:
+        logger.exception("[health] database check failed")
+        return JSONResponse(status_code=503, content={
+            "status": "unhealthy",
+            "version": config.VERSION,
+            "env": config.APP_ENV,
+            "database": "sqlite" if IS_SQLITE else "postgresql",
+            "detail": "Database is unavailable",
+        })
     return {
         "status": "healthy",
         "version": config.VERSION,
         "env": config.APP_ENV,
         "uptime_seconds": round(time.time() - _started_at, 1),
+        "database": "sqlite" if IS_SQLITE else "postgresql",
+        "persistent": not IS_SQLITE,
         "features": {
             "llm_analysis": config.LLM_ENABLED,
             "digest_delivery": notifications.configured_channels(),
             "auth_required": bool(config.API_TOKEN),
         },
-        "articles": db.scalar(select(func.count()).select_from(Article)),
-        "feeds": db.scalar(select(func.count()).select_from(Feed)),
+        "articles": articles,
+        "feeds": feeds,
     }
 
 
 @app.get("/api/auth/status", tags=["System"])
 def auth_status():
-    """Tell the dashboard whether mutating requests need an API token."""
+    """Tell the dashboard whether mutating requests need an API token and which sign-in modes exist."""
     return {"required": bool(config.API_TOKEN), "demo": config.DEMO_MODE, "workspaces": workspace.enabled(),
-            "workspace_ttl_days": config.WORKSPACE_TTL_DAYS}
+            "workspace_ttl_days": config.WORKSPACE_TTL_DAYS, "accounts": True,
+            "google_oauth": accounts.google_enabled()}
+
+
+def _set_session_cookie(response, token: str) -> None:
+    """Store the signed session in an HttpOnly cookie."""
+    response.set_cookie(
+        accounts.SESSION_COOKIE, token, max_age=config.ACCOUNT_TTL_DAYS * 86400,
+        httponly=True, samesite="lax", secure=config.APP_ENV == "production", path="/",
+    )
+
+
+def _frontend_origin(request: Request) -> str:
+    """Where the browser app lives (APP_URL when set, else this request's origin)."""
+    return config.APP_URL or str(request.base_url).rstrip("/")
+
+
+@app.post("/api/auth/register", status_code=201, tags=["Account"])
+def register_account(body: AccountRegister, db: Session = Depends(scoped_db)):
+    """Create a private email/password account and its own workspace."""
+    email = accounts.normalize_email(body.email)
+    if not accounts.EMAIL_RE.match(email):
+        raise HTTPException(422, "Enter a valid email address")
+    if db.scalar(select(User.id).where(User.email == email)):
+        raise HTTPException(409, "An account with this email already exists")
+    user = accounts.create_account(db, email, body.password, body.name)
+    return {"token": accounts.issue(user), "user": accounts.public(user)}
+
+
+@app.post("/api/auth/login", tags=["Account"])
+def login_account(body: AccountLogin, db: Session = Depends(scoped_db)):
+    """Sign in to an email/password account."""
+    email = accounts.normalize_email(body.email)
+    user = db.scalar(select(User).where(User.email == email))
+    if user is None or not accounts.check_password(body.password, user.password_hash):
+        raise HTTPException(401, "Wrong email or password")
+    return {"token": accounts.issue(user), "user": accounts.public(user)}
+
+
+@app.get("/api/auth/me", tags=["Account"])
+def account_me(request: Request, db: Session = Depends(scoped_db)):
+    """The signed-in account, used by the dashboard after login and Google OAuth."""
+    token = _supplied_token(request)
+    user_id = accounts.token_user(token)
+    user = db.get(User, user_id) if user_id else None
+    if user is None:
+        raise HTTPException(401, "Not signed in")
+    return {"token": token, "user": accounts.public(user)}
+
+
+@app.post("/api/auth/logout", status_code=204, tags=["Account"])
+def logout_account():
+    """Clear the browser session cookie."""
+    response = Response(status_code=204)
+    response.delete_cookie(accounts.SESSION_COOKIE, path="/")
+    return response
+
+
+@app.delete("/api/auth/account", status_code=204, tags=["Account"])
+def delete_account(request: Request, db: Session = Depends(scoped_db)):
+    """Delete the signed-in account and its private workspace data."""
+    user_id = accounts.token_user(_supplied_token(request))
+    user = db.get(User, user_id) if user_id else None
+    if user is None:
+        raise HTTPException(401, "Sign in to delete your account")
+    accounts.delete_account(db, user)
+    response = Response(status_code=204)
+    response.delete_cookie(accounts.SESSION_COOKIE, path="/")
+    return response
+
+
+@app.get("/api/auth/google", tags=["Account"])
+def google_login(request: Request):
+    """Start Google OAuth sign-in."""
+    if not accounts.google_enabled():
+        raise HTTPException(404, "Google sign-in is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.")
+    return RedirectResponse(accounts.google_auth_url(accounts.google_redirect_uri(request)), status_code=302)
+
+
+@app.get("/api/auth/google/callback", name="google_callback", tags=["Account"])
+def google_callback(request: Request, code: str | None = None, state: str | None = None,
+                    error: str | None = None, db: Session = Depends(scoped_db)):
+    """Finish Google OAuth sign-in, set the session cookie and return to the dashboard."""
+    origin = _frontend_origin(request)
+    if error or not code or not state or not accounts.verify_state(state):
+        return RedirectResponse(f"{origin}/welcome?auth_error=google", status_code=303)
+    profile = accounts.exchange_google_code(code, accounts.google_redirect_uri(request))
+    if not profile:
+        return RedirectResponse(f"{origin}/welcome?auth_error=google", status_code=303)
+    user = accounts.upsert_google(db, profile)
+    response = RedirectResponse(f"{origin}/auth/complete", status_code=303)
+    _set_session_cookie(response, accounts.issue(user))
+    return response
 
 
 def _client_ip(request: Request) -> str:
@@ -630,7 +759,8 @@ def ingest(db: Session = Depends(scoped_db), background_tasks: BackgroundTasks =
         cycle = pipeline.ingest_cycle(db, manual=True)
     except pipeline.Busy as busy:
         raise HTTPException(429, str(busy)) from None
-    if background_tasks and cycle.enrich_needed:
+    # Serverless/production requests must not wait on a long background enrichment.
+    if background_tasks and cycle.enrich_needed and not config.SCHEDULER_DISABLED and config.APP_ENV != "production":
         background_tasks.add_task(pipeline.enrich_backlog, workspace=db.info.get("workspace", NO_WORKSPACE))
     results = cycle.results
     return IngestResult(

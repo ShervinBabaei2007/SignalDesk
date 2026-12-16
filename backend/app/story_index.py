@@ -14,6 +14,7 @@ needs migrating. This module owns everything that depends on that window:
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -25,6 +26,8 @@ from sqlalchemy.orm import Session
 from .clustering import Cluster, cluster_rows
 from . import embeddings
 from .models import Article
+
+logger = logging.getLogger("signaldesk.story_index")
 
 WINDOW_DAYS = 3                # only group stories this recent
 MAX_ARTICLES = 600             # hard cap on the pairwise comparison set
@@ -74,7 +77,7 @@ def _window(now: datetime) -> tuple[ColumnElement, ...]:
 
 
 _CACHE_SIZE = 64  # workspaces cached at once; the oldest is dropped first
-_cache: dict[str, dict] = {}
+_cache: dict[tuple[str, bool], dict] = {}
 _cache_lock = threading.Lock()
 
 
@@ -93,6 +96,8 @@ def _load(db: Session) -> tuple[dict[int, Cluster], dict[int, Cluster], list[int
     """Compute or fetch the cached clusters for the recent window."""
     now = datetime.now(timezone.utc)
     workspace = db.info.get("workspace", "")  # the session only sees the base data plus its own articles
+    hide_seeds = bool(db.info.get("hide_seeds"))  # seed visibility changes the window, so key the cache by it
+    cache_key = (workspace, hide_seeds)
     count, max_id, embedded = db.execute(
         select(func.count(Article.id), func.max(Article.id), func.count(Article.embedding))
         .where(Article.is_seed.is_(False))
@@ -100,7 +105,7 @@ def _load(db: Session) -> tuple[dict[int, Cluster], dict[int, Cluster], list[int
     # The cache is valid until articles or embeddings change, or the hour rolls over (the window slides).
     key = (count, max_id, embedded, now.strftime("%Y%m%d%H"))
     with _cache_lock:
-        entry = _cache.get(workspace)
+        entry = _cache.get(cache_key)
         if entry and entry["key"] == key:
             return entry["by_article"], entry["by_id"], entry["window_ids"]
         rows = db.execute(
@@ -110,13 +115,35 @@ def _load(db: Session) -> tuple[dict[int, Cluster], dict[int, Cluster], list[int
             .order_by(Article.id.desc())
             .limit(MAX_ARTICLES)
         ).all()
-        vectors = embeddings.vectors_for([(r[0], r[4], r[5]) for r in rows]) if embedded else None
-        clusters = cluster_rows([(i, t, s, _as_utc(p)) for i, t, s, p, *_ in rows], vectors)
+        # A quiet week still groups the most recent reports, so an old database never shows an empty feed.
+        if not rows:
+            rows = db.execute(
+                select(Article.id, Article.title, Article.source, Article.published_at,
+                       Article.embedding, Article.embedding_model)
+                .where(Article.is_seed.is_(False))
+                .order_by(Article.id.desc())
+                .limit(MAX_ARTICLES)
+            ).all()
+        vectors = None
+        if embedded and rows:
+            try:
+                vectors = embeddings.vectors_for([(r[0], r[4], r[5]) for r in rows])
+            except Exception:  # noqa: BLE001 - bad vectors must never break the feed
+                logger.exception("[stories] could not decode embeddings; clustering by words only")
+        clustering_rows = [(i, t, s, _as_utc(p)) for i, t, s, p, *_ in rows]
+        try:
+            clusters = cluster_rows(clustering_rows, vectors)
+        except Exception:  # noqa: BLE001 - a clustering bug must never take the whole feed down
+            logger.exception("[stories] clustering failed; falling back to ungrouped reports")
+            try:
+                clusters = cluster_rows(clustering_rows, None)
+            except Exception:  # noqa: BLE001
+                clusters = []
         by_article = {aid: c for c in clusters for aid in c.article_ids}
         by_id = {c.id: c for c in clusters}
         window_ids = [r[0] for r in rows]
-        _cache.pop(workspace, None)  # re-insert so this workspace becomes the newest entry
-        _cache[workspace] = {"key": key, "by_article": by_article, "by_id": by_id, "window_ids": window_ids}
+        _cache.pop(cache_key, None)  # re-insert so this workspace becomes the newest entry
+        _cache[cache_key] = {"key": key, "by_article": by_article, "by_id": by_id, "window_ids": window_ids}
         # Evict the oldest workspaces (dicts keep insertion order) beyond the cache size.
         while len(_cache) > _CACHE_SIZE:
             _cache.pop(next(iter(_cache)))

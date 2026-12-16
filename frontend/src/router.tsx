@@ -2,6 +2,7 @@
 import { Link, createBrowserRouter, useParams, type LoaderFunctionArgs, type RouteObject } from 'react-router'
 import { Dashboard, RootLayout } from '@/App'
 import { Button } from '@/components/ui/button'
+import { AuthComplete } from '@/components/app/AuthComplete'
 import { Landing } from '@/components/app/Landing'
 import { ModeGate } from '@/components/app/ModeGate'
 import { Reader } from '@/components/app/Reader'
@@ -61,6 +62,7 @@ function layout(loader?: (args: LoaderFunctionArgs) => Response | null): RouteOb
 /** Browser router for the whole app: the landing page, the /demo and /workspace modes, and plain browsing. */
 export const router = createBrowserRouter([
   { path: '/welcome', element: <Landing /> },
+  { path: '/auth/complete', element: <AuthComplete /> },
   { path: '/demo', element: <ModeGate mode="demo" />, children: [layout()] },
   { path: '/workspace', element: <ModeGate mode="workspace" />, children: [layout()] },
   layout(({ request }) => {

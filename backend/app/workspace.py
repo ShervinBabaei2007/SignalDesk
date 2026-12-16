@@ -19,7 +19,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from . import config
-from .models import NO_WORKSPACE, Article, Feed, Watch, WatchAlert
+from .models import NO_WORKSPACE, Article, Feed, User, Watch, WatchAlert
 
 _PREFIX = "ws"  # first segment of every workspace token, telling it apart from other tokens
 
@@ -98,19 +98,29 @@ def reset(db: Session, workspace_id: str) -> None:
 
 
 def purge_expired(db: Session, now: datetime | None = None) -> int:
-    """Delete workspace rows older than WORKSPACE_TTL_DAYS (called from the cron). Returns rows removed."""
+    """Delete visitor workspace rows older than WORKSPACE_TTL_DAYS (called from the cron). Returns rows removed.
+
+    Rows that belong to registered accounts are never purged: accounts keep their private data.
+    """
     if config.WORKSPACE_TTL_DAYS <= 0:
         return 0
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=config.WORKSPACE_TTL_DAYS)
     removed = 0
     watches = Watch.__table__  # core table: a cleanup session must see every workspace's rows
-    stale_watches = [w for (w,) in db.execute(
-        select(watches.c.id).where(watches.c.workspace_id != NO_WORKSPACE, watches.c.created_at < cutoff)).all()]
+    # Registered accounts own durable private workspaces; their data does not expire.
+    account_workspaces = set(db.execute(select(User.workspace_id)).scalars().all())
+    stale_query = select(watches.c.id).where(watches.c.workspace_id != NO_WORKSPACE, watches.c.created_at < cutoff)
+    if account_workspaces:
+        stale_query = stale_query.where(watches.c.workspace_id.not_in(account_workspaces))
+    stale_watches = [w for (w,) in db.execute(stale_query).all()]
     if stale_watches:
         db.execute(delete(WatchAlert).where(WatchAlert.watch_id.in_(stale_watches)))
         removed += db.execute(delete(Watch).where(Watch.id.in_(stale_watches))).rowcount or 0
-    # Feeds age by creation time and articles by ingest time; shared rows are never purged.
+    # Feeds age by creation time and articles by ingest time; shared and account rows are never purged.
     for model, column in ((Feed, Feed.created_at), (Article, Article.ingested_at)):
-        removed += db.execute(delete(model).where(model.workspace_id != NO_WORKSPACE, column < cutoff)).rowcount or 0
+        stmt = delete(model).where(model.workspace_id != NO_WORKSPACE, column < cutoff)
+        if account_workspaces:
+            stmt = stmt.where(model.workspace_id.not_in(account_workspaces))
+        removed += db.execute(stmt).rowcount or 0
     db.commit()
     return removed

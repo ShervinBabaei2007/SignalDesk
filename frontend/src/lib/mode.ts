@@ -24,6 +24,7 @@ export function withBase(pathname: string, to: string): string {
 
 /** The prefixed path an unprefixed URL should move to for a demo or workspace visitor, or null to stay put. */
 export function prefixRedirect(pathname: string, token: SessionMode): string | null {
+  if (token === 'account') return pathname === '/' ? '/workspace' : `/workspace${pathname}`
   if (token !== 'demo' && token !== 'workspace') return null
   return pathname === '/' ? `/${token}` : `/${token}${pathname}`
 }

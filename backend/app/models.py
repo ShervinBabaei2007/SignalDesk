@@ -18,6 +18,20 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class User(Base):
+    """A private user account. Its rows are isolated by `workspace_id`, just like a visitor workspace."""
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True, index=True)
+    name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    picture: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    password_hash: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    google_sub: Mapped[str | None] = mapped_column(String(100), nullable=True, unique=True, index=True)
+    workspace_id: Mapped[str] = mapped_column(String(40), nullable=False, unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Article(Base):
     """A news article with its analysis (sentiment, topic, summaries, information score)."""
     __tablename__ = "articles"

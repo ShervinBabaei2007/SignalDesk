@@ -66,6 +66,7 @@ Everything works **offline with no API keys**. A language model and an embedding
 | **Pipeline observability** | Every ingest cycle and every feed is recorded: failures, p50/p95 latency, throughput, page-read success rate and backlog. A dead feed is a failure, not "0 new articles". |
 | **Reading experience** | Information score per report, AI or offline story briefs, article reader with key points and quotes, hot topics, watchlist alerts, saved articles, light and dark themes, mobile-first UI. |
 | **Demo and private workspaces** | A guided demo tour at `/demo` on the shared data, and a private workspace at `/workspace` with your own feeds and watchlist, invisible to everyone else. Both start with a welcome dialog and a "Get started" checklist. |
+| **Private accounts and Google OAuth** | Sign in with Google or an email/password account. Each account gets its own permanent private workspace: its feeds, watchlist, articles and saved preferences stay separate from every other account. Guest workspaces still work without an account. |
 | **Platform** | SQLite by default, PostgreSQL with one variable, automatic migrations, scheduler, Slack/email digest, CSV export, Docker, GitHub Actions CI. |
 
 ## Quick start
@@ -115,6 +116,8 @@ Everything is an environment variable (see [`.env.example`](.env.example)); noth
 | `EMBEDDINGS_ENABLED`, `EMBEDDING_MODEL` | off, `text-embedding-3-small` | Semantic clustering. Base URL and key default to the `LLM_*` ones (`EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY` override) |
 | `EMBEDDING_DIMENSIONS`, `EMBED_SIM_MIN` | `256`, `0.78` | Vector size (smaller is cheaper) and the cosine threshold for "same event". Tune per model |
 | `SESSION_SECRET`, `WORKSPACE_TTL_DAYS`, `WORKSPACE_MAX_*`, `WORKSPACE_CREATES_PER_HOUR` | `API_TOKEN`, `7`, `8/10/600`, `20` | Private workspaces: signing key, expiry and per-visitor limits. Off when no secret is set |
+| `AUTH_SECRET`, `ACCOUNT_TTL_DAYS` | `SESSION_SECRET`, `30` | Account session signing key and lifetime. Email/password accounts work without extra setup |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `APP_URL` | unset | Google OAuth sign-in. Add `<your-site>/api/auth/google/callback` as an authorized redirect URI |
 | `DEMO_MODE`, `DEMO_TTL_SECONDS` | off, `7200` | The read-and-ingest demo tour |
 | `SLACK_WEBHOOK_URL`, `DIGEST_EMAILS`, `SMTP_*`, `DIGEST_HOUR` | unset | Daily brief and alert delivery |
 | `CRON_SECRET` | unset | Bearer secret for `/api/cron/ingest` |
@@ -134,14 +137,31 @@ Interactive docs at `/docs`. The main endpoints:
 | `GET/POST/DELETE /api/feeds`, `GET/POST/PATCH/DELETE /api/watches` | Feeds and watchlist (scoped to the caller's workspace) |
 | `POST /api/ingest` | Fetch feeds, analyze, store, check watches |
 | `POST /api/workspace`, `DELETE /api/workspace` | Open or reset a private workspace |
+| `POST /api/auth/register`, `/api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout` | Private account sign-up, sign-in, profile and sign-out |
+| `GET /api/auth/google`, `/api/auth/google/callback` | Google OAuth sign-in (authorization-code flow) |
 | `GET /api/health`, `/api/articles/export.csv` | Liveness; full CSV export |
 
-## Deploy on Vercel
+## Deploy on Vercel (public, always available)
 
-1. Add a Postgres database (Vercel Storage, Marketplace, Neon). It sets `DATABASE_URL`.
-2. Set `APP_ENV=production`, `SCHEDULER_DISABLED=true`, `API_TOKEN`, `CRON_SECRET` (random strings) and `CORS_ORIGINS` (your URL). Optionally `DEMO_MODE=true`, plus `LLM_*` and `EMBEDDINGS_ENABLED=true` for the AI upgrades.
-3. `vercel --prod`. `vercel.json` deploys the FastAPI `backend` and Vite `frontend` as two services on one domain. After the first deploy, refresh a deep link such as `/demo` or `/workspace/story/1` to confirm the frontend service falls back to `index.html`.
-4. Hobby plans allow only a daily cron, so `.github/workflows/ingest.yml` calls `/api/cron/ingest` every 15 minutes. Add the repository secrets `APP_URL` and `CRON_SECRET`.
+Vercel runs the FastAPI backend as a managed function on every request. You do not need to keep a laptop or server running.
+
+1. Push this repository to GitHub and import it at Vercel. `vercel.json` deploys the FastAPI `backend` and Vite `frontend` as two services on one domain.
+2. Add a permanent Postgres database (Neon, Supabase or Vercel Marketplace) and set `DATABASE_URL`. Do **not** use SQLite in production: serverless disks are temporary.
+3. Set these Vercel environment variables:
+   - `APP_ENV=production`
+   - `SCHEDULER_DISABLED=true`
+   - `INGEST_INTERVAL_MINUTES=0`
+   - `API_TOKEN`, `CRON_SECRET`, `SESSION_SECRET` and `AUTH_SECRET` (long random strings)
+   - `CORS_ORIGINS=https://your-domain`
+   - `APP_URL=https://your-domain`
+   - `DEMO_MODE=true` (optional)
+   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (optional Google sign-in)
+   - `LLM_*`, `EMBEDDINGS_ENABLED=true` (optional AI upgrades)
+4. Deploy, then open `https://your-domain/api/health`. It must return 200 with `"status":"healthy"` and `"database":"postgresql"`. The backend also logs a warning at boot if production is misconfigured.
+5. Add the repository secrets `APP_URL` and `CRON_SECRET` on GitHub. `.github/workflows/ingest.yml` checks `/api/health` and calls `/api/cron/ingest` every 15 minutes. A failed check marks the workflow failed, which tells you the backend or database is not working.
+6. After deployment, refresh a deep link such as `/demo` or `/workspace/story/1` to confirm the frontend falls back to `index.html`.
+
+**Always-on self-hosting:** `docker compose up -d --build` runs the app with `restart: unless-stopped` and a health check, so Docker restarts it after a crash or reboot. Put it behind HTTPS (for example Caddy or a cloud load balancer) and use PostgreSQL for multiple instances. The backend health endpoint returns 503 when the database is unreachable, so an uptime monitor can alert you.
 
 **Upgrading an existing database.** Schema changes are additive columns and tables, applied automatically on boot. The one exception: feed names/URLs and article URLs become unique **per workspace** instead of globally. SQLite tables are rebuilt in place (rows kept); on PostgreSQL the old unique constraints are dropped and composite unique indexes created. It is idempotent, but **back up a production database before the first deploy**.
 

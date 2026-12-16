@@ -79,7 +79,12 @@ def fetch(url: str, *, headers: dict | None = None, timeout: float = 12.0, max_b
                     body.extend(chunk)
                     if len(body) > max_bytes:
                         break
-                return httpx.Response(resp.status_code, headers=resp.headers, content=bytes(body[:max_bytes]),
+                # iter_bytes() already decoded compressed bodies, so drop the old length/encoding headers
+                # before building the response; keeping them would try to decode the bytes twice.
+                headers = httpx.Headers(resp.headers)
+                for header in ("content-encoding", "content-length", "transfer-encoding"):
+                    headers.pop(header, None)
+                return httpx.Response(resp.status_code, headers=headers, content=bytes(body[:max_bytes]),
                                       request=httpx.Request("GET", url))
             finally:
                 resp.close()

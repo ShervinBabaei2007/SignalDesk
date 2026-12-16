@@ -403,11 +403,18 @@ export function isWorkspaceToken(token: string): boolean {
   return token.startsWith('ws.')
 }
 
-/** How the visitor is using the app: their own workspace, the demo tour, the owner, or just browsing. */
-export type SessionMode = 'workspace' | 'demo' | 'owner' | 'browse'
+/** True when a stored token is a signed-in account session. */
+export function isAccountToken(token: string): boolean {
+  // The server signs account sessions as "acct.<user>.<workspace>.<expiry>.<signature>".
+  return token.startsWith('acct.')
+}
+
+/** How the visitor is using the app: their own workspace, a signed-in account, the demo tour, the owner, or just browsing. */
+export type SessionMode = 'workspace' | 'account' | 'demo' | 'owner' | 'browse'
 
 /** The mode a stored token puts the visitor in. */
 export function sessionMode(token: string): SessionMode {
+  if (isAccountToken(token)) return 'account'
   if (isWorkspaceToken(token)) return 'workspace'
   if (isDemoToken(token)) return 'demo'
   return token ? 'owner' : 'browse'
@@ -417,11 +424,54 @@ export function sessionMode(token: string): SessionMode {
 export function authMessage(token: string): string {
   switch (sessionMode(token)) {
     case 'workspace':
+    case 'account':
       return 'Only the site owner can do that'
     case 'owner':
       return 'The server rejected your API token. Check it in Settings'
     default:
       return 'Open your own workspace from the home page to make changes'
+  }
+}
+
+/** A private user account. */
+export interface Account {
+  id: number
+  email: string
+  name: string | null
+  picture: string | null
+  workspace_id: string
+}
+
+/** A signed-in account and its session token. */
+export interface AuthResponse {
+  token: string
+  user: Account
+}
+
+/** The signed-in account and session token from /api/auth/me. */
+export interface MeResponse extends AuthResponse {}
+
+/** Sign in with an existing email/password account. */
+export function loginAccount(email: string, password: string): Promise<AuthResponse> {
+  return request<AuthResponse>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) })
+}
+
+/** Create a new private email/password account. */
+export function registerAccount(email: string, password: string, name?: string): Promise<AuthResponse> {
+  return request<AuthResponse>('/auth/register', { method: 'POST', body: JSON.stringify({ email, password, name: name || null }) })
+}
+
+/** Start Google OAuth sign-in in the browser. */
+export function startGoogleLogin() {
+  location.href = '/api/auth/google'
+}
+
+/** Sign out the current account (clears the server cookie too). */
+export async function logoutAccount(): Promise<void> {
+  try {
+    await request<null>('/auth/logout', { method: 'POST' })
+  } catch {
+    /* already signed out or offline: local sign-out is enough */
   }
 }
 
@@ -432,6 +482,10 @@ export interface AuthStatus {
   workspaces: boolean
   /** Days before a workspace's data is deleted. */
   workspace_ttl_days?: number
+  /** Whether email/password accounts are available. */
+  accounts?: boolean
+  /** Whether Google OAuth credentials are configured on the server. */
+  google_oauth?: boolean
 }
 
 /** Ask the server which entry modes are enabled; assumes none when it cannot be reached. */
@@ -454,8 +508,8 @@ export interface StartResult {
 /** Start the demo tour: a short-lived token that can run ingests on the shared data (a real API token is kept). */
 export async function startDemo(): Promise<boolean> {
   const current = getToken()
-  // The owner's real token already allows everything the tour does, so keep it.
-  if (current && sessionMode(current) === 'owner') return true
+  // The owner's real token and an account session already allow everything the tour does, so keep them.
+  if (current && (sessionMode(current) === 'owner' || sessionMode(current) === 'account')) return true
   setToken('') // leaving a workspace for the tour: the tour has its own, weaker token
   try {
     const res = await fetch('/api/demo/session', { method: 'POST' })
@@ -471,8 +525,8 @@ export async function startDemo(): Promise<boolean> {
 /** Open the visitor's private workspace, resuming the one already stored in this browser. */
 export async function startWorkspace(): Promise<StartResult> {
   const current = getToken()
-  // Resume a stored workspace, and never swap the owner's token for a weaker one.
-  if (isWorkspaceToken(current) || sessionMode(current) === 'owner') return { ok: true }
+  // Resume a stored workspace or account, and never swap the owner's token for a weaker one.
+  if (isWorkspaceToken(current) || isAccountToken(current) || sessionMode(current) === 'owner') return { ok: true }
   try {
     const res = await fetch('/api/workspace', { method: 'POST' })
     if (!res.ok) {
@@ -492,6 +546,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken()
   const res = await fetch(`/api${path}`, {
     ...init,
+    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { 'X-API-Key': token } : {}),
@@ -531,6 +586,10 @@ export function feedParams(filters: Filters, offset: number, limit: number, ids?
 export const api = {
   /** Server status, counts and enabled features. */
   health: () => request<Health>('/health'),
+  /** The signed-in account (uses the stored token or the session cookie). */
+  me: () => request<MeResponse>('/auth/me'),
+  /** Delete the signed-in account and its private workspace data. */
+  deleteAccount: () => request<null>('/auth/account', { method: 'DELETE' }),
   /** Totals and sentiment figures for the dashboard. */
   stats: () => request<Stats>('/stats'),
   /** The daily brief of the most positive and negative articles. */

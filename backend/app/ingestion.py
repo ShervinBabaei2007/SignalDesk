@@ -4,11 +4,13 @@ import calendar
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout, as_completed
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
 
 import feedparser
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -23,6 +25,11 @@ logger = logging.getLogger("signaldesk.ingestion")
 
 # Feeds sometimes date entries ahead of now (scheduled posts, wrong timezones); allow only small clock skew.
 FUTURE_SKEW = timedelta(hours=1)
+_MAX_FEED_BYTES = 2_000_000  # 2 MB cap per feed
+_FEED_HEADERS = {
+    "User-Agent": "SignalDesk/2.3 (RSS reader)",
+    "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
+}
 
 
 def clamp_future(published_at: datetime | None, now: datetime | None = None) -> datetime | None:
@@ -147,41 +154,46 @@ def _entry_image(entry) -> str | None:
     return None
 
 
-def ingest_feed(
-    db: Session,
-    feed_url: str,
-    feed_name: str,
-    max_entries: int = 20,
-    feed: Feed | None = None,
-) -> dict:
-    """Fetch a single RSS feed and store any new articles.
+def _mark_feed(db: Session, feed: Feed | None, status: str) -> None:
+    """Record a feed row's last fetch time and status (when a Feed row was given)."""
+    if feed is not None:
+        feed.last_fetched_at = datetime.now(timezone.utc)
+        feed.last_status = status[:300]  # fits the last_status column
+        db.commit()
 
-    Returns per-feed stats: fetched, added (new), skipped (duplicates/errors).
-    When `feed` (a Feed row) is given, its health status is updated too.
-    """
-    stats = {"feed": feed_name, "fetched": 0, "added": 0, "skipped": 0}
 
-    def _finish(status: str) -> None:
-        """Record the feed's last fetch time and status when a Feed row was given."""
-        if feed is not None:
-            feed.last_fetched_at = datetime.now(timezone.utc)
-            feed.last_status = status[:300]  # fits the last_status column
-            db.commit()
+def _download_feed(feed_url: str, workspace: str) -> bytes:
+    """Download one feed with a hard timeout and a size cap."""
+    if workspace:  # a visitor's URL must stay public (SSRF guard)
+        resp = netguard.fetch(feed_url, headers=_FEED_HEADERS, timeout=config.FEED_TIMEOUT_SECONDS,
+                              max_bytes=_MAX_FEED_BYTES)
+        return resp.content
+    with httpx.Client(timeout=config.FEED_TIMEOUT_SECONDS, follow_redirects=True, headers=_FEED_HEADERS) as client:
+        resp = client.get(feed_url)
+        return resp.content[:_MAX_FEED_BYTES]
 
-    workspace = db.info.get("workspace", NO_WORKSPACE)
+
+def _fetch_and_parse(feed_url: str, workspace: str) -> tuple[object | None, str | None, int]:
+    """Fetch and parse one feed without touching the database (safe to run in a worker thread)."""
     started = time.perf_counter()
     try:
-        if workspace:  # a visitor's URL: fetch it ourselves so only public addresses are ever requested
-            parsed = feedparser.parse(netguard.fetch(feed_url, max_bytes=2_000_000).content)  # 2 MB cap per feed
-        else:
-            parsed = feedparser.parse(feed_url)
+        parsed = feedparser.parse(_download_feed(feed_url, workspace))
+        return parsed, None, round((time.perf_counter() - started) * 1000)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Feed %s failed to parse: %s", feed_url, exc)
-        stats["error"] = str(exc)
-        _finish(f"error: {exc}")
-        return stats
+        return None, str(exc), round((time.perf_counter() - started) * 1000)
 
-    stats["latency_ms"] = round((time.perf_counter() - started) * 1000)
+
+def _store_parsed(
+    db: Session,
+    parsed,
+    feed_name: str,
+    feed: Feed | None,
+    latency_ms: int,
+    max_entries: int = 20,
+) -> dict:
+    """Store the entries of an already parsed feed as analyzed articles."""
+    workspace = db.info.get("workspace", NO_WORKSPACE)
+    stats = {"feed": feed_name, "fetched": 0, "added": 0, "skipped": 0, "latency_ms": latency_ms}
     entries = (parsed.entries or [])[:max_entries]
     stats["fetched"] = len(entries)
     status = getattr(parsed, "status", None)
@@ -190,7 +202,7 @@ def ingest_feed(
         # feedparser does not raise on a dead or broken feed, so surface it as a failure
         reason = f"HTTP {status}" if http_failed else str(getattr(parsed, "bozo_exception", "unreadable feed"))
         stats["error"] = reason[:300]
-        _finish(f"error: {reason}")
+        _mark_feed(db, feed, f"error: {reason}")
         return stats
     room = None  # how many more articles this workspace may store
     if workspace:
@@ -244,18 +256,72 @@ def ingest_feed(
             db.rollback()
             stats["skipped"] += 1
 
-    _finish(f"ok: {stats['added']} added, {stats['fetched']} fetched")
+    _mark_feed(db, feed, f"ok: {stats['added']} added, {stats['fetched']} fetched")
     return stats
 
 
+def ingest_feed(
+    db: Session,
+    feed_url: str,
+    feed_name: str,
+    max_entries: int = 20,
+    feed: Feed | None = None,
+) -> dict:
+    """Fetch a single RSS feed and store any new articles.
+
+    Returns per-feed stats: fetched, added (new), skipped (duplicates/errors).
+    When `feed` (a Feed row) is given, its health status is updated too.
+    """
+    workspace = db.info.get("workspace", NO_WORKSPACE)
+    started = time.perf_counter()
+    try:
+        if workspace:  # a visitor's URL: fetch it ourselves so only public addresses are ever requested
+            parsed = feedparser.parse(_download_feed(feed_url, workspace))
+        else:
+            parsed = feedparser.parse(feed_url)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Feed %s failed to parse: %s", feed_url, exc)
+        stats = {"feed": feed_name, "fetched": 0, "added": 0, "skipped": 0, "error": str(exc)}
+        _mark_feed(db, feed, f"error: {exc}")
+        return stats
+    latency = round((time.perf_counter() - started) * 1000)
+    return _store_parsed(db, parsed, feed_name, feed, latency, max_entries)
+
+
 def ingest_all(db: Session, feeds: list[dict], feed_rows: dict[str, Feed] | None = None) -> list[dict]:
-    """Ingest a list of {'name', 'url'} feeds. Returns stats per feed."""
+    """Fetch every feed in parallel (with a time limit), then store results in feed order."""
     feed_rows = feed_rows or {}
-    # Fetch feeds one after another, passing the matching Feed row so its health is recorded.
-    return [
-        ingest_feed(db, f["url"], f["name"], feed=feed_rows.get(f["name"]))
-        for f in feeds
-    ]
+    if not feeds:
+        return []
+    workspace = db.info.get("workspace", NO_WORKSPACE)
+    results_by_index: dict[int, tuple[object | None, str | None, int]] = {}
+    workers = max(1, min(config.INGEST_WORKERS, len(feeds)))
+    pool = ThreadPoolExecutor(max_workers=workers)
+    futures = {pool.submit(_fetch_and_parse, f["url"], workspace): index for index, f in enumerate(feeds)}
+    try:
+        deadline = time.perf_counter() + config.INGEST_MAX_SECONDS
+        for future in as_completed(futures, timeout=max(0.0, deadline - time.perf_counter())):
+            results_by_index[futures[future]] = future.result()
+    except FuturesTimeout:
+        logger.warning("[ingest] feed fetch budget of %ss reached; returning partial results", config.INGEST_MAX_SECONDS)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[ingest] feed worker failed: %s", exc)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    results = []
+    # Store results in the original feed order so the UI and run history stay stable.
+    for index, spec in enumerate(feeds):
+        feed_name = spec["name"]
+        parsed, error, latency_ms = results_by_index.get(index, (None, None, 0))
+        if parsed is None:
+            reason = error or "Timed out fetching feed"
+            logger.warning("Feed %s failed to parse: %s", spec["url"], reason)
+            _mark_feed(db, feed_rows.get(feed_name), f"error: {reason}")
+            results.append({"feed": feed_name, "fetched": 0, "added": 0, "skipped": 0, "error": reason[:300]})
+            continue
+        results.append(_store_parsed(db, parsed, feed_name, feed_rows.get(feed_name), latency_ms))
+    return results
 
 
 def utcnow():

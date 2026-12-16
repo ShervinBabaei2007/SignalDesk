@@ -10,7 +10,8 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { Switch } from '@/components/ui/switch'
 import { useDashboard } from '@/hooks/useDashboard'
 import { useSettings } from '@/hooks/useSettings'
-import { api, sessionMode, type ApiError } from '@/lib/api'
+import { api, logoutAccount, sessionMode, type ApiError } from '@/lib/api'
+import { leaveDashboard } from '@/lib/nav'
 import { cn } from '@/lib/utils'
 
 /** Theme choices offered in settings. */
@@ -23,11 +24,12 @@ const THEMES = [
 /** Side sheet for theme, calm mode, workspace reset and the API token. */
 export function SettingsSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const { theme, setTheme } = useTheme()
-  const { compact, setCompact, token, saveToken } = useSettings()
+  const { compact, setCompact, token, saveToken, account } = useSettings()
   const { refreshAll } = useDashboard()
   const [draft, setDraft] = useState(token)
   const [confirmReset, setConfirmReset] = useState(false)
-  const inWorkspace = sessionMode(token) === 'workspace'
+  const inWorkspace = sessionMode(token) === 'workspace' || sessionMode(token) === 'account'
+  const isAccount = !!account || sessionMode(token) === 'account'
 
   /** Deletes this workspace's feeds, watchlist and articles, needing a second click to confirm. */
   const resetWorkspace = async () => {
@@ -42,6 +44,31 @@ export function SettingsSheet({ open, onOpenChange }: { open: boolean; onOpenCha
       await refreshAll()
     } catch (err) {
       toast.error(`Could not reset: ${(err as ApiError).message}`)
+    }
+  }
+
+  /** Signs out the account (its data stays for next time). */
+  const signOut = async () => {
+    await logoutAccount()
+    saveToken('')
+    toast.success('Signed out')
+    leaveDashboard()
+  }
+
+  /** Deletes the account and all of its private data after a second click. */
+  const deleteAccount = async () => {
+    if (!confirmReset) {
+      setConfirmReset(true)
+      return
+    }
+    setConfirmReset(false)
+    try {
+      await api.deleteAccount()
+      saveToken('')
+      toast.success('Account deleted')
+      leaveDashboard()
+    } catch (err) {
+      toast.error(`Could not delete account: ${(err as ApiError).message}`)
     }
   }
 
@@ -88,13 +115,26 @@ export function SettingsSheet({ open, onOpenChange }: { open: boolean; onOpenCha
 
           {inWorkspace && (
             <section className="space-y-2.5 rounded-lg border p-3.5">
-              <Label>Your workspace</Label>
+              <Label>{isAccount ? 'Your private account' : 'Your workspace'}</Label>
               <p className="text-[13px] leading-snug text-muted-foreground">
-                Your feeds, watchlist and articles are private to this browser. Reset wipes them; the shared news is not affected.
+                {isAccount && account
+                  ? `${account.email} · your feeds, watchlist and articles are private to this account.`
+                  : 'Your feeds, watchlist and articles are private to this browser.'}
+                {' '}Reset wipes them; the shared news is not affected.
               </p>
-              <Button variant={confirmReset ? 'destructive' : 'outline'} onClick={() => void resetWorkspace()} onBlur={() => setConfirmReset(false)}>
-                <Trash2 data-icon="inline-start" /> {confirmReset ? 'Click again to confirm' : 'Reset workspace'}
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button variant={confirmReset ? 'destructive' : 'outline'} onClick={() => void resetWorkspace()} onBlur={() => setConfirmReset(false)}>
+                  <Trash2 data-icon="inline-start" /> {confirmReset ? 'Click again to confirm' : 'Reset workspace'}
+                </Button>
+                {isAccount && (
+                  <>
+                    <Button variant="outline" onClick={() => void signOut()}>Sign out</Button>
+                    <Button variant="destructive" onClick={() => void deleteAccount()} onBlur={() => setConfirmReset(false)}>
+                      {confirmReset ? 'Click again to delete account' : 'Delete account'}
+                    </Button>
+                  </>
+                )}
+              </div>
             </section>
           )}
 

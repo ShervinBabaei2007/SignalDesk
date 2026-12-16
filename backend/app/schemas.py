@@ -205,6 +205,19 @@ class FeedOut(BaseModel):
     last_status: str | None = None
 
 
+class AccountRegister(BaseModel):
+    """Request body for creating an email/password account."""
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=8, max_length=200)
+    name: str | None = Field(default=None, max_length=200)
+
+
+class AccountLogin(BaseModel):
+    """Request body for signing in with an email/password account."""
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=200)
+
+
 class FeedCreate(BaseModel):
     """Request body for adding a feed."""
     name: str = Field(min_length=1, max_length=200)

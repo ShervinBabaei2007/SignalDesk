@@ -1,6 +1,6 @@
 // Context for user preferences (layout, grouping, API token), saved in localStorage.
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { getToken, setToken } from '@/lib/api'
+import { api, getToken, setToken, type Account } from '@/lib/api'
 
 /** localStorage key for saved settings. */
 const KEY = 'signaldesk-settings'
@@ -14,6 +14,8 @@ interface SettingsValue {
   setGrouped: (v: boolean) => void
   token: string
   saveToken: (v: string) => void
+  /** The signed-in private account, or null for a guest/owner session. */
+  account: Account | null
 }
 
 /** Context holding the settings value. */
@@ -51,6 +53,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [compact, setCompactState] = useState(readCompact)
   const [token, setTokenState] = useState(getToken)
   const [grouped, setGroupedState] = useState(() => readSaved('grouped', true))
+  const [account, setAccount] = useState<Account | null>(null)
 
   // Expose the density on <html> so the CSS can switch spacing.
   useEffect(() => {
@@ -76,9 +79,26 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     setTokenState(trimmed)
   }, [])
 
+  // Ask the server who is signed in (token header or the HttpOnly Google session cookie).
+  useEffect(() => {
+    let alive = true
+    void api.me()
+      .then((res) => {
+        if (!alive) return
+        setAccount(res.user)
+        if (!getToken() && res.token) saveToken(res.token)
+      })
+      .catch(() => {
+        if (alive) setAccount(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [token, saveToken])
+
   const value = useMemo(
-    () => ({ compact, setCompact, grouped, setGrouped, token, saveToken }),
-    [compact, setCompact, grouped, setGrouped, token, saveToken],
+    () => ({ compact, setCompact, grouped, setGrouped, token, saveToken, account }),
+    [compact, setCompact, grouped, setGrouped, token, saveToken, account],
   )
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

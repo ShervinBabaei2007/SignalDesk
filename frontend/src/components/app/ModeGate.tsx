@@ -12,7 +12,8 @@ import type { PrefixMode } from '@/lib/mode'
 /** True when the stored token already fits the mode (the owner's token fits both). */
 function fits(mode: PrefixMode, token: string): boolean {
   const have = sessionMode(token)
-  return have === mode || have === 'owner'
+  // The owner and a signed-in account can open either mode without minting another session.
+  return have === mode || have === 'owner' || have === 'account'
 }
 
 /** Starts (or resumes) the demo or workspace session for the URL, then renders the app inside it. */

@@ -15,7 +15,7 @@ import { WatchlistDialog } from '@/components/app/WatchlistDialog'
 import { useDashboard } from '@/hooks/useDashboard'
 import { useMode } from '@/hooks/useMode'
 import { useSettings } from '@/hooks/useSettings'
-import { api, ApiError, authMessage } from '@/lib/api'
+import { api, ApiError, authMessage, logoutAccount, sessionMode } from '@/lib/api'
 import { copyBrief } from '@/lib/briefActions'
 import type { Feature } from '@/lib/mode'
 import { leaveDashboard, NAV_EVENTS, navigateTo, openWelcome, type Tool } from '@/lib/nav'
@@ -23,12 +23,13 @@ import { leaveDashboard, NAV_EVENTS, navigateTo, openWelcome, type Tool } from '
 /** Sticky top bar with the logo, ingest button, tool dialogs and a mobile menu. */
 export function Header() {
   const { health, ingesting, runIngest, clearFilters, digest } = useDashboard()
-  const { token, saveToken } = useSettings()
+  const { token, saveToken, account } = useSettings()
   const { mode, locked, prefix } = useMode()
   const [lockedFeature, setLockedFeature] = useState<Feature | null>(null)
+  const isAccount = !!account || sessionMode(token) === 'account'
   // Everyone but the owner can leave: a workspace is kept for when they come back, the demo is simply ended.
   const canLeave = mode !== 'owner'
-  const leaveLabel = mode === 'workspace' ? 'Leave workspace' : 'Exit demo'
+  const leaveLabel = isAccount ? 'Sign out' : mode === 'workspace' ? 'Leave workspace' : 'Exit demo'
   const [feedsOpen, setFeedsOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -43,9 +44,13 @@ export function Header() {
     navigateTo('/')
   }
 
-  /** Returns to the landing page, keeping a workspace token so it can resume but dropping a demo token. */
+  /** Returns to the landing page, keeping a guest workspace but signing out an account and dropping the demo. */
   const leave = () => {
-    if (mode === 'workspace') {
+    if (isAccount) {
+      void logoutAccount()
+      saveToken('')
+      toast.success('Signed out')
+    } else if (mode === 'workspace') {
       toast.success('Your workspace is saved in this browser')
     } else {
       saveToken('')
@@ -140,8 +145,8 @@ export function Header() {
 
         <div className="flex items-center gap-1.5">
           {(mode === 'workspace' || mode === 'demo') && (
-            <Badge variant="secondary" className="mr-1 hidden sm:inline-flex lg:hidden xl:inline-flex">
-              {mode === 'workspace' ? 'Your workspace' : 'Demo tour'}
+            <Badge variant="secondary" className="mr-1 hidden max-w-48 truncate sm:inline-flex lg:hidden xl:inline-flex" title={account?.email}>
+              {isAccount && account ? account.name || account.email : mode === 'workspace' ? 'Your workspace' : 'Demo tour'}
             </Badge>
           )}
           {health && (

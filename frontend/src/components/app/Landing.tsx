@@ -1,11 +1,17 @@
 // Landing page: explains SignalDesk and lets visitors open their own private workspace or take the demo tour.
-import { useEffect, useState } from 'react'
-import { ArrowRight, Compass, Eye, Flame, Gauge, Layers, LockKeyhole, Mail, Play, RefreshCw, Zap, type LucideIcon } from 'lucide-react'
+import { useEffect, useState, type FormEvent } from 'react'
+import { useLocation } from 'react-router'
+import { ArrowRight, Compass, Eye, Flame, Gauge, Layers, LockKeyhole, LogIn, Mail, Play, RefreshCw, UserRound, Zap, type LucideIcon } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { ShimmerButton } from '@/components/ui/shimmer-button'
-import { getAuthStatus, type AuthStatus } from '@/lib/api'
+import { useSettings } from '@/hooks/useSettings'
+import { getAuthStatus, loginAccount, registerAccount, startGoogleLogin, type AuthStatus } from '@/lib/api'
 import { enterDashboard, navigateAbsolute } from '@/lib/nav'
+import { markEntered } from '@/lib/entry'
 
 /** A capability shown in the feature grid. */
 interface Feature {
@@ -27,11 +33,51 @@ const FEATURES: Feature[] = [
 /** Public landing page that explains the app and sends visitors to /workspace or /demo. */
 export function Landing() {
   const [status, setStatus] = useState<AuthStatus | null>(null)
+  const { account, saveToken } = useSettings()
+  const location = useLocation()
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
 
   // Ask the server once whether private workspaces are enabled, which decides the entry buttons.
   useEffect(() => {
     void getAuthStatus().then(setStatus)
   }, [])
+
+  // Report a failed Google sign-in when the callback sends the browser back with an error.
+  useEffect(() => {
+    if (new URLSearchParams(location.search).get('auth_error')) {
+      toast.error('Google sign-in failed or was cancelled. Please try again.')
+    }
+  }, [location.search])
+
+  /** Sign in or create an email/password account, then open its private workspace. */
+  const submitAccount = async (e: FormEvent) => {
+    e.preventDefault()
+    if (busy) return
+    setBusy(true)
+    try {
+      const res = authMode === 'login'
+        ? await loginAccount(email, password)
+        : await registerAccount(email, password, name)
+      saveToken(res.token)
+      markEntered()
+      toast.success(authMode === 'login' ? `Welcome back, ${res.user.name || res.user.email}` : 'Your private account is ready')
+      navigateAbsolute('/workspace')
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Start Google OAuth, explaining what is missing when it is not configured. */
+  const googleSignIn = () => {
+    if (status?.google_oauth) startGoogleLogin()
+    else toast.error('Google sign-in is not configured on the server. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.')
+  }
 
   const workspaces = status?.workspaces ?? false
   // The highlighted button opens a workspace when the server allows it, and the demo otherwise.
@@ -86,9 +132,66 @@ export function Landing() {
           </div>
           <p className="mt-4 text-[13px] text-muted-foreground">
             {workspaces
-              ? `No sign-up. Your workspace is private to you and deleted automatically after ${status?.workspace_ttl_days ?? 7} days.`
+              ? `Sign in for a permanent private account, or open a guest workspace (deleted after ${status?.workspace_ttl_days ?? 7} days).`
               : 'No sign-up. The demo lets you run live ingests for a couple of hours.'}
           </p>
+
+          <section aria-label="Private account" className="mx-auto mt-10 max-w-xl rounded-xl border bg-card/70 p-5 text-left">
+            {account ? (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="flex items-center gap-2 text-sm font-semibold">
+                    <UserRound className="size-4 text-link" aria-hidden />
+                    Signed in as {account.name || account.email}
+                  </p>
+                  <p className="truncate text-xs text-muted-foreground">{account.email} · your own private feeds, watchlist and articles</p>
+                </div>
+                <Button onClick={() => navigateAbsolute('/workspace')}>Open my workspace</Button>
+              </div>
+            ) : (
+              <>
+                <div className="mb-4 flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold">Your private account</h2>
+                    <p className="text-[13px] text-muted-foreground">
+                      Sign in to keep your own feeds, watch terms and articles separate from everyone else.
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 rounded-lg bg-muted p-1 text-xs">
+                    <button type="button" onClick={() => setAuthMode('login')}
+                      className={`rounded-md px-2.5 py-1 font-medium ${authMode === 'login' ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}>Sign in</button>
+                    <button type="button" onClick={() => setAuthMode('register')}
+                      className={`rounded-md px-2.5 py-1 font-medium ${authMode === 'register' ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}>Create account</button>
+                  </div>
+                </div>
+                <Button type="button" variant="outline" className="mb-4 h-10 w-full" onClick={googleSignIn}>
+                  <LogIn data-icon="inline-start" /> Continue with Google
+                </Button>
+                <div className="mb-4 flex items-center gap-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                  <span className="h-px flex-1 bg-border" /> or with email <span className="h-px flex-1 bg-border" />
+                </div>
+                <form onSubmit={(e) => void submitAccount(e)} className="grid gap-3">
+                  {authMode === 'register' && (
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="account-name">Name (optional)</Label>
+                      <Input id="account-name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" placeholder="Ada Lovelace" />
+                    </div>
+                  )}
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="account-email">Email</Label>
+                    <Input id="account-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" placeholder="you@example.com" />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="account-password">Password</Label>
+                    <Input id="account-password" type="password" required minLength={authMode === 'register' ? 8 : 1} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} placeholder={authMode === 'register' ? 'At least 8 characters' : 'Your password'} />
+                  </div>
+                  <Button type="submit" disabled={busy} className="h-10 w-full">
+                    {busy ? 'Please wait…' : authMode === 'login' ? 'Sign in' : 'Create private account'}
+                  </Button>
+                </form>
+              </>
+            )}
+          </section>
 
           <figure className="relative mx-auto mt-14 max-w-5xl sm:mt-16">
             <div aria-hidden className="absolute inset-x-6 -top-6 h-40 rounded-full bg-primary/25 blur-3xl sm:inset-x-12" />

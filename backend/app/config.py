@@ -56,7 +56,11 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").strip().upper()
 
 INGEST_INTERVAL_MINUTES = _int("INGEST_INTERVAL_MINUTES", 15)
 INGEST_COOLDOWN_SECONDS = _int("INGEST_COOLDOWN_SECONDS", 20)  # min seconds between manual ingests
+FEED_TIMEOUT_SECONDS = _float("FEED_TIMEOUT_SECONDS", 5.0)  # timeout per feed request
+INGEST_WORKERS = _int("INGEST_WORKERS", 15)  # feeds fetched in parallel
+INGEST_MAX_SECONDS = _float("INGEST_MAX_SECONDS", 12.0)  # hard budget for fetching all feeds
 ENRICH_BATCH_SIZE = _int("ENRICH_BATCH_SIZE", 30)  # articles enriched with full text per background pass
+ENRICH_MAX_SECONDS = _float("ENRICH_MAX_SECONDS", 25.0)  # hard budget for one background enrichment run
 
 # Only ingest stories published within this many days (0 disables the filter).
 MAX_ARTICLE_AGE_DAYS = _int("MAX_ARTICLE_AGE_DAYS", 7)
@@ -119,6 +123,19 @@ WORKSPACE_MAX_FEEDS = _int("WORKSPACE_MAX_FEEDS", 8)
 WORKSPACE_MAX_WATCHES = _int("WORKSPACE_MAX_WATCHES", 10)
 WORKSPACE_MAX_ARTICLES = _int("WORKSPACE_MAX_ARTICLES", 600)
 WORKSPACE_CREATES_PER_HOUR = _int("WORKSPACE_CREATES_PER_HOUR", 20)  # per client IP
+
+# --------------------------------------------------------------------------- #
+# Private user accounts and Google OAuth.
+# Sign-in tokens are signed with AUTH_SECRET (falling back to SESSION_SECRET, API_TOKEN or a local default).
+# Google OAuth is enabled when GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are set.
+# --------------------------------------------------------------------------- #
+
+AUTH_SECRET = os.getenv("AUTH_SECRET", "").strip()
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
+APP_URL = os.getenv("APP_URL", "").strip().rstrip("/")
+ACCOUNT_TTL_DAYS = _int("ACCOUNT_TTL_DAYS", 30)
 
 # --------------------------------------------------------------------------- #
 # Optional semantic embeddings for story clustering (any OpenAI-compatible /embeddings endpoint).

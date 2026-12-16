@@ -23,10 +23,17 @@ def _normalize_url(url: str) -> str:
 
 
 DATABASE_URL = _normalize_url(os.getenv("DATABASE_URL", "").strip()) or f"sqlite:///{BASE_DIR / 'signaldesk.db'}"
+IS_SQLITE = DATABASE_URL.startswith("sqlite")
 # SQLite connections are shared across FastAPI's worker threads, so its same-thread check is disabled.
-connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+if IS_SQLITE:
+    connect_args = {"check_same_thread": False}
+    engine_options = {"pool_pre_ping": True}
+else:
+    # Managed Postgres closes idle connections; pre-ping and recycle prevent stale-connection errors.
+    connect_args = {"connect_timeout": 10}
+    engine_options = {"pool_pre_ping": True, "pool_recycle": 180, "pool_size": 5, "max_overflow": 10}
 
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
+engine = create_engine(DATABASE_URL, connect_args=connect_args, **engine_options)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

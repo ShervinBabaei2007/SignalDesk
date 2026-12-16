@@ -123,9 +123,12 @@ def enrich_backlog(session_factory: Callable[[], Session] | None = None,
     """
     with (session_factory or SessionLocal)() as db:
         db.info["workspace"] = workspace
+        deadline = time.monotonic() + config.ENRICH_MAX_SECONDS
         try:
-            # Run batches until nothing is left or a batch enriches nothing.
+            # Run batches until nothing is left, a batch enriches nothing, or the time budget is spent.
             for _ in range(MAX_ENRICH_WAVES):
+                if time.monotonic() >= deadline:
+                    break
                 stats = (enrich or enrichment.enrich_pending_articles)(db)
                 logger.info("[enrich] deep summaries generated for %s articles (%s remaining)",
                             stats["enriched"], stats["remaining"])
