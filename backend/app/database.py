@@ -66,6 +66,17 @@ else:
 engine = create_engine(DATABASE_URL, connect_args=connect_args, **engine_options)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
+# Schema changes use Neon's direct connection when available; normal app traffic uses the pooled URL.
+_DIRECT_DATABASE_URL = _prefer_ipv4(_normalize_url(os.getenv("DATABASE_URL_UNPOOLED", "").strip()))
+migration_engine = None
+if not IS_SQLITE and _DIRECT_DATABASE_URL and _DIRECT_DATABASE_URL != DATABASE_URL:
+    migration_engine = create_engine(_DIRECT_DATABASE_URL, connect_args=connect_args, **engine_options)
+
+
+def get_migration_engine():
+    """The direct engine for schema migrations, or the normal engine when direct is not configured."""
+    return migration_engine or engine
+
 
 class Base(DeclarativeBase):
     """Declarative base class shared by all ORM models."""
@@ -117,7 +128,7 @@ def _legacy_uniques(inspector) -> list[tuple[str, str, str | None, str]]:
 
 def _rebuild_sqlite_tables(tables: set[str]) -> None:
     """SQLite cannot drop a UNIQUE constraint, so recreate each table from the models and copy its rows."""
-    with engine.begin() as conn:
+    with get_migration_engine().begin() as conn:
         # Rename each old table aside, create the new one from the model, copy the shared columns, drop the old.
         for table in sorted(tables):
             conn.execute(text(f"ALTER TABLE {table} RENAME TO {table}_legacy"))
@@ -138,12 +149,13 @@ def migrate_workspace_uniques() -> None:
     Idempotent. Run before the new columns are added on SQLite (the tables are rebuilt) and after on
     PostgreSQL (the old constraints are dropped and composite unique indexes created).
     """
-    legacy = _legacy_uniques(inspect(engine))
-    if engine.dialect.name == "sqlite":
+    migration_conn = get_migration_engine()
+    legacy = _legacy_uniques(inspect(migration_conn))
+    if migration_conn.dialect.name == "sqlite":
         if legacy:
             _rebuild_sqlite_tables({table for table, *_ in legacy})
         return
-    with engine.begin() as conn:
+    with migration_conn.begin() as conn:
         # Drop each legacy unique by its kind; unnamed ones cannot be addressed and are skipped.
         for table, kind, name, _ in legacy:
             if name:
@@ -163,9 +175,10 @@ def ensure_columns():
     create_all() only creates missing *tables*, so columns added later need
     explicit ALTER TABLE statements. Idempotent: inspects before altering.
     """
-    if engine.dialect.name == "sqlite":
+    migration_conn = get_migration_engine()
+    if migration_conn.dialect.name == "sqlite":
         migrate_workspace_uniques()  # rebuilds legacy tables before their columns are inspected below
-    inspector = inspect(engine)
+    inspector = inspect(migration_conn)
     migrations = {
         "articles": {
             "keywords": "VARCHAR(500)",
@@ -199,12 +212,12 @@ def ensure_columns():
         existing = {c["name"] for c in inspector.get_columns(table)}
         for column, col_type in columns.items():
             if column not in existing:
-                with engine.begin() as conn:
+                with migration_conn.begin() as conn:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}"))
-    if engine.dialect.name != "sqlite":
+    if migration_conn.dialect.name != "sqlite":
         migrate_workspace_uniques()
     # Index workspace_id on every scoped table, since each query filters on it.
     for table in ("articles", "feeds", "watches"):
-        if table in inspect(engine).get_table_names():
-            with engine.begin() as conn:
+        if table in inspect(migration_conn).get_table_names():
+            with migration_conn.begin() as conn:
                 conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_workspace_id ON {table} (workspace_id)"))

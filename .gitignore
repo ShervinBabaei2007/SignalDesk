@@ -25,3 +25,7 @@ _archive/
 node_modules/
 frontend/dist/
 *.tsbuildinfo
+.neon
+.env.local
+.vercel
+.env*

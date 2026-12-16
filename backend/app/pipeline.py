@@ -116,20 +116,24 @@ def ingest_cycle(db: Session, *, manual: bool,
 
 
 def enrich_backlog(session_factory: Callable[[], Session] | None = None,
-                   enrich: Callable[[Session], dict] | None = None, workspace: str = "") -> None:
+                   enrich: Callable[[Session], dict] | None = None, workspace: str = "",
+                   budget_seconds: float | None = None, batch_limit: int | None = None) -> None:
     """Enrich pending articles wave by wave, so a big ingest is fully enriched.
 
     Stops if a wave makes no progress. `workspace` enriches that visitor's articles instead of the shared ones.
     """
     with (session_factory or SessionLocal)() as db:
         db.info["workspace"] = workspace
-        deadline = time.monotonic() + config.ENRICH_MAX_SECONDS
+        deadline = time.monotonic() + (config.ENRICH_MAX_SECONDS if budget_seconds is None else budget_seconds)
         try:
             # Run batches until nothing is left, a batch enriches nothing, or the time budget is spent.
             for _ in range(MAX_ENRICH_WAVES):
                 if time.monotonic() >= deadline:
                     break
-                stats = (enrich or enrichment.enrich_pending_articles)(db)
+                if enrich is None:
+                    stats = enrichment.enrich_pending_articles(db, limit=batch_limit)
+                else:
+                    stats = enrich(db)
                 logger.info("[enrich] deep summaries generated for %s articles (%s remaining)",
                             stats["enriched"], stats["remaining"])
                 if not stats["enriched"] or not stats["remaining"]:
@@ -144,7 +148,8 @@ def enrich_backlog(session_factory: Callable[[], Session] | None = None,
 
 def scheduled_cycle(session_factory: Callable[[], Session] | None = None,
                     ingest: Callable[..., list[dict]] | None = None,
-                    enrich: Callable[[Session], dict] | None = None) -> CycleResult | None:
+                    enrich: Callable[[Session], dict] | None = None,
+                    enrich_budget: float | None = None, enrich_limit: int | None = None) -> CycleResult | None:
     """One auto-pilot round, run in a worker thread: ingest, check the watchlist, enrich the backlog.
 
     Returns None when a manual ingest is already running (the next round will catch up).
@@ -159,5 +164,5 @@ def scheduled_cycle(session_factory: Callable[[], Session] | None = None,
                     sum(r["added"] for r in result.results))
     # Without this, scheduled articles would keep low information scores
     # until someone pressed "Ingest feeds".
-    enrich_backlog(session_factory, enrich)
+    enrich_backlog(session_factory, enrich, budget_seconds=enrich_budget, batch_limit=enrich_limit)
     return result

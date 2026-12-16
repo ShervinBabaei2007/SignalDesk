@@ -180,7 +180,7 @@ def test_cron_ingest_rejects_missing_or_wrong_secret(monkeypatch):
 def test_cron_ingest_runs_a_cycle_with_the_right_secret(monkeypatch):
     """A correct bearer token runs one scheduled cycle and reports the result."""
     monkeypatch.setattr("app.main.config.CRON_SECRET", "s3cret")
-    monkeypatch.setattr("app.main.pipeline.scheduled_cycle", lambda: None)
+    monkeypatch.setattr("app.main.pipeline.scheduled_cycle", lambda **kwargs: None)
     res = client.get("/api/cron/ingest", headers={"Authorization": "Bearer s3cret"})
     assert res.status_code == 200
     assert res.json() == {"ran": False, "added": 0}

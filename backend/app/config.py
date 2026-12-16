@@ -2,19 +2,25 @@
 
 Every knob is environment-driven so the same image can run unmodified in
 development, CI, and production. Values are read from the process environment
-and, when present, from a `.env` file at the repository root. See
+and, when present, from `.env.local` or `.env` at the repository root. See
 `.env.example` for a documented template.
 """
 
 import os
 from pathlib import Path
 
-# Load .env once, without overriding variables that CI/deployments set
+# Load environment files once, without overriding variables that CI/deployments set
 # explicitly (load_dotenv is a no-op when python-dotenv isn't installed).
+# `.env.local` is loaded first because the Neon CLI writes branch env vars there.
 try:  # pragma: no cover - trivial import guard
     from dotenv import load_dotenv
 
-    load_dotenv(Path(__file__).resolve().parent.parent.parent / ".env")
+    if not os.getenv("SIGNALDESK_DISABLE_DOTENV"):
+        _root = Path(__file__).resolve().parent.parent.parent
+        for _name in (".env.local", ".env"):
+            _path = _root / _name
+            if _path.exists():
+                load_dotenv(_path, override=False)
 except Exception:  # noqa: BLE001
     pass
 

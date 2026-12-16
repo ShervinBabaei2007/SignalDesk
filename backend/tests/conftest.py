@@ -10,5 +10,6 @@ for _name, _value in {
     "DEMO_MODE": "false",
     "SCHEDULER_DISABLED": "false",
     "CORS_ORIGINS": "*",
+    "SIGNALDESK_DISABLE_DOTENV": "1",
 }.items():
     os.environ[_name] = _value

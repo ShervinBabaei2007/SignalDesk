@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from . import (accounts, config, demo, events, netguard, notifications, observability, pipeline, reliability, reporting,
                story_index, watches, workspace)
 from . import stories as story_logic
-from .database import DATABASE_URL, IS_SQLITE, SessionLocal, ensure_columns, engine, get_db
+from .database import DATABASE_URL, IS_SQLITE, SessionLocal, ensure_columns, engine, get_db, get_migration_engine
 from .enrichment import enrich_article
 from .ingestion import add_missing_default_feeds
 from .models import NO_WORKSPACE, Article, Base, Feed, User
@@ -86,7 +86,7 @@ async def _scheduled_digest():
 
 def init_database() -> None:
     """Create and migrate the schema, seed an empty database, and backfill derived columns (safe to repeat)."""
-    Base.metadata.create_all(bind=engine)
+    Base.metadata.create_all(bind=get_migration_engine())
     ensure_columns()
     with SessionLocal() as db:
         seeded = seed_if_empty(db, live=not config.SCHEDULER_DISABLED)
@@ -740,7 +740,8 @@ def cron_ingest(request: Request):
     expected = f"Bearer {config.CRON_SECRET}"
     if not config.CRON_SECRET or not hmac.compare_digest(supplied, expected):
         raise HTTPException(401, "Invalid cron secret")
-    cycle = pipeline.scheduled_cycle()
+    # Keep the cron request under Vercel's 60-second function limit: enrich only a small batch.
+    cycle = pipeline.scheduled_cycle(enrich_budget=12.0, enrich_limit=4)
     with SessionLocal() as db:
         purged = workspace.purge_expired(db)
     if purged:
